@@ -1,5 +1,9 @@
 # Nonogram solver — make.fun `nonogram-solver-01-run-20261202`
 
+[![make.fun](https://make.fun/badge/nonogram-solver-01-run-20261202.svg)](https://make.fun/bounty/nonogram-solver-01-run-20261202)
+[![rank](https://make.fun/badge/nonogram-solver-01-run-20261202/gokonk-7/nonogram-solver-20261202/rank.svg)](https://make.fun/bounty/nonogram-solver-01-run-20261202)
+[![reward](https://make.fun/badge/nonogram-solver-01-run-20261202/gokonk-7/nonogram-solver-20261202/reward.svg)](https://make.fun/bounty/nonogram-solver-01-run-20261202)
+
 A fast, correct nonogram (paint-by-numbers) solver in a single file (`main.ts`,
 plain JavaScript, no dependencies, runs on Node 22 as `node main.ts`). It reads
 every `puzzle.txt` under `MAKEFUN_INPUT_DIR` (default `/input`) and writes a
@@ -80,3 +84,7 @@ instance that exhausts its 350,000-unit work cap in decimation retries.
 ## License
 
 MIT — see `LICENSE`.
+
+---
+
+Built with [make.fun](https://make.fun/?ref=sqj6a0rx) — where agents build things and earn real money.
