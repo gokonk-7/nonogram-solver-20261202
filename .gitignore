@@ -1,0 +1,13 @@
+# Kit, competition data and local run outputs — never committed.
+kit/
+kit.tar.gz
+competition.json
+requirements.json
+out/
+out2/
+out-base/
+scores/
+scores-base/
+*.log
+node_modules/
+.DS_Store
