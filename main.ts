@@ -422,12 +422,17 @@ class Solver {
     for (const r of p.rows) for (const v of r) filled += v;
     const dens = Math.min(0.98, Math.max(0.02, filled / N));
     const priorLo = Math.log(dens / (1 - dens));
+    // Fresh messages every call: warm-starting from the previous round's
+    // messages was tried and landed loopy BP on worse fixed points on some
+    // puzzles (practice i008 went from solved to budget-exhausted), so each
+    // round re-propagates from zero. It costs a few more iterations per
+    // round and keeps the beliefs trustworthy.
     const Lr = new Float64Array(N);
     const Lc = new Float64Array(N);
     const sig = (x) => 1 / (1 + Math.exp(-x));
     const clampLo = (x) => (x < -7 ? -7 : x > 7 ? 7 : x);
-    const costPerIter = W + H; // one line DP a line
-    for (let it = 0; it < 40; it++) {
+    const costPerIter = 4 * (W + H); // one float line DP costs ~4x a boolean one
+    for (let it = 0; it < 12; it++) {
       if (this.work + costPerIter > this.budget) break;
       this.work += costPerIter;
       let maxCh = 0;
@@ -459,7 +464,7 @@ class Solver {
           Lc[i] = 0.5 * Lc[i] + 0.5 * nw;
         }
       }
-      if (maxCh < 0.005) break;
+      if (maxCh < 0.01) break;
     }
     const b = new Float64Array(N);
     for (let i = 0; i < N; i++) {
@@ -472,7 +477,7 @@ class Solver {
   // re-run BP, repeat. A batch that contradicts is halved until one fits (or a
   // single cell is flipped). Returns the propagate-style status.
   decimate(grid, batchSize) {
-    for (let round = 0; round < 40; round++) {
+    for (let round = 0; round < 25; round++) {
       let status = this.propagate(grid);
       if (status !== 'stuck') return status;
       const beliefs = this.bp(grid);
@@ -516,9 +521,13 @@ class Solver {
       }
       if (!fitted) return 'stuck';
       // Probe the state the batch left: it settles the cells the batch made
-      // forced (the real engine once a few cells are fixed) and, crucially,
-      // exposes a wrong BP guess early, before later batches build on it.
-      const pr = this.probe(grid);
+      // forced and exposes a wrong BP guess early, before later batches build
+      // on it. Probing costs one trial propagate per unknown cell, so on a
+      // big residual it burns the whole budget for almost nothing — only
+      // probe when the residual is small enough for it to be cheap (the
+      // endgame, where it matters most); otherwise the propagate above has
+      // already settled everything line solving can force.
+      const pr = this.countUnknown(grid) <= 500 ? this.probe(grid) : 'stuck';
       if (pr === 'solved') return 'solved';
       if (pr === 'contradiction') return 'contradiction';
     }
@@ -610,26 +619,42 @@ class Solver {
       if (status === 'solved') return { grid, solved: true, work: this.work };
     }
     if (status === 'stuck') {
-      // Decimation with shrinking batch sizes: a big batch can carry a wrong
-      // BP guess that poisons the state; a smaller batch isolates it. Each
-      // attempt restarts from the pre-decimation state.
+      // Last sound state: propagate + probe only make deductions every
+      // placement agrees on, so this grid is still satisfiable. Decimation
+      // below only guesses, and a wrong guess can poison the grid in a way
+      // line solving cannot see — the DFS retry falls back to here.
+      const sound = grid.slice();
+      // Decimation is a heuristic: cap its share of the budget so a complete
+      // DFS still gets a real budget on the residual it leaves behind.
+      const fullBudget = this.budget;
+      this.budget = Math.floor(fullBudget * 0.55);
       const saved = grid.slice();
-      for (const batchSize of [300, 100, 30, 10, 3, 1]) {
+      status = this.decimate(grid, 100);
+      if (status === 'solved') return { grid, solved: true, work: this.work };
+      if (status === 'contradiction' && this.work < this.budget) {
         grid.set(saved);
-        status = this.decimate(grid, batchSize);
+        status = this.decimate(grid, 10);
         if (status === 'solved') return { grid, solved: true, work: this.work };
-        if (status !== 'contradiction') break; // stuck: smaller batches won't help
-        if (this.work > this.budget) break;
       }
+      this.budget = fullBudget;
       if (status === 'contradiction') {
         grid.set(saved);
         status = 'stuck';
       }
-    }
-    if (status === 'stuck') {
-      const beliefs = this.work < this.budget ? this.bp(grid) : null;
-      const r = this.dfs(grid, beliefs);
-      if (r === 'solved') return { grid, solved: true, work: this.work };
+      if (status === 'stuck') {
+        const beliefs = this.work < this.budget ? this.bp(grid) : null;
+        const r = this.dfs(grid, beliefs);
+        if (r === 'solved') return { grid, solved: true, work: this.work };
+        if (r === 'contradiction' && this.work < this.budget) {
+          // The decimated grid is unsatisfiable: a guessed batch was wrong.
+          // Restart the search from the last sound state with what is left.
+          grid.set(sound);
+          const beliefs2 = this.work < this.budget ? this.bp(grid) : null;
+          const r2 = this.dfs(grid, beliefs2);
+          if (r2 === 'solved') return { grid, solved: true, work: this.work };
+        }
+      }
+      return { grid, solved: verify(this.p, grid) && this.countUnknown(grid) === 0, work: this.work };
     }
     // Unsolved: return the partial grid (unknowns written as empty) so the answer
     // is always in the stated format.
@@ -645,7 +670,7 @@ class Solver {
 function budgetFor(puzzle, remaining, puzzlesLeft) {
   const N = puzzle.W * puzzle.H;
   // Generous per-puzzle cap, scaled by size; the shared pool bounds the total.
-  const cap = N <= 800 ? 50000 : N <= 2500 ? 200000 : 350000;
+  const cap = N <= 800 ? 40000 : N <= 2500 ? 120000 : 180000;
   return Math.min(cap, Math.max(20000, Math.floor(remaining / puzzlesLeft) * 2));
 }
 
@@ -664,8 +689,12 @@ const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const ids = readdirSync(I).sort();
 
 // Total deterministic work pool for the set. Calibrated so the whole run stays
-// well inside the 60 s wall on this machine and on a slower grader machine.
-const TOTAL_BUDGET = 1200000;
+// well inside the 60 s wall on this machine and on a slower grader machine:
+// worst case is ~600k work units, and one unit costs at most ~30 µs even for
+// the float BP line DP (charged 4x), so the whole set finishes in ~15 s here
+// and stays inside 60 s even at 3-4x slower hardware. Budgets are work counts,
+// never wall-clock reads, so two executions write identical bytes.
+const TOTAL_BUDGET = 600000;
 let remaining = TOTAL_BUDGET;
 for (let k = 0; k < ids.length; k++) {
   const id = ids[k];
